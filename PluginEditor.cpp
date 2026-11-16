@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "NineHandsUserPresets.h"
 #include <BinaryData.h>
 #include "WigaWindowSize.h"
 #include "NineHandsGlow.h"
@@ -735,39 +736,24 @@ juce::PopupMenu RingEditor::buildContextMenu (int learnIdx)
     }
 
     addHeader (menu, menuLnf.f, icoPedal, menuAccent, "Ring Think", "Ring modulator  v" + juce::String (JucePlugin_VersionString));
-    const int slot = proc.getCurrentSlot();
-    juce::PopupMenu factory, load, save;
+    juce::PopupMenu factory;
     for (int i = 0; i < 10; ++i)
-        factory.addItem (130 + i, juce::String (i + 1) + ". " + RingProcessor::factoryNames[i]);
-    factory.addSeparator();
-    factory.addItem (112, slot > 0 ? "Restore factory preset " + juce::String (slot) : juce::String ("Restore factory preset"), slot > 0);
-    factory.addItem (113, "Restore ALL factory presets");
+        NineHandsMenu::addItem (factory, 130 + i, juce::String (i + 1) + ". " + RingProcessor::factoryNames[i], icoDot);
     menu.addSubMenu ("Factory presets", factory);
-    for (int s = 1; s <= 9; ++s)
-    {
-        const juce::String what = proc.isSlotFactory (s) ? juce::String (RingProcessor::factoryNames[s - 1]) : juce::String ("user");
-        load.addItem (100 + s, "Preset " + juce::String (s) + "  (" + what + ")", true, slot == s);
-        save.addItem (140 + s, "Preset " + juce::String (s) + "  (overwrite)");
-    }
-    load.addSeparator();
-    load.addItem (100, "Live knobs (no preset)", true, slot == 0);
-    menu.addSubMenu ("Load user preset", load);
-    menu.addSubMenu ("Save user preset", save);
+    NineHandsUserPresets::addMenus (menu, JucePlugin_Name, 200, 300, -1);      // presets utilisateur User 1-9 (fichier commun)
     menu.addSeparator();
-    menu.addItem (120, "Next mode combination (push the MODE knob)");
+    NineHandsMenu::addItem (menu, 120, "Mode combination", icoKnob);
     menu.addSeparator();
 
     juce::PopupMenu midi;
     midi.addSectionHeader ("MIDI Learn");
     for (int i = 0; i < RingProcessor::numLearn; ++i)
-        midi.addItem (1000 + i, juce::String ("Learn: ") + RingProcessor::learnDef (i).name + "  (" + assign (i) + ")", true, lt == i);
+        NineHandsMenu::addItem (midi, 1000 + i, juce::String ("Learn: ") + RingProcessor::learnDef (i).name + " (" + assign (i) + ")", i >= RingProcessor::lPresetFsw ? icoSwitch : icoMidi, true, lt == i);
     midi.addSeparator();
     midi.addItem (1200, "Cancel MIDI learn", lt >= 0);
     midi.addItem (1201, "Clear all MIDI assignments");
     midi.addSeparator();
     NineHandsWindow::addMidiFootswitchMode (midi, proc.isBypassLatching());
-    midi.addSeparator();
-    NineHandsWindow::addProgramChangeInfo (midi);
     menu.addSubMenu ("MIDI", midi);
     menu.addSeparator();
 
@@ -786,7 +772,6 @@ void RingEditor::showContextMenu (int learnIdx)
             if (safe == nullptr || r == 0) return;
             auto& ed = *safe;
             auto& pr = ed.proc;
-            const int s = pr.getCurrentSlot();
             int inst = pr.uiScaleIdx.load();
             const int sz = NineHandsWindow::handleSize (r, JucePlugin_Name, numSizes, inst);
             if (sz >= 0) { ed.setScaleIndex (inst); return; }
@@ -799,11 +784,9 @@ void RingEditor::showContextMenu (int learnIdx)
             }
             if      (r == NineHandsWindow::idLatch)     pr.setBypassLatching (true);
             else if (r == NineHandsWindow::idMomentary) pr.setBypassLatching (false);
-            else if (r >= 100 && r <= 109) pr.loadPreset (r - 100);
             else if (r >= 130 && r < 140) pr.loadFactorySound (r - 130);
-            else if (r > 140 && r < 150) { pr.saveUserPreset (r - 140); pr.loadPreset (r - 140); ed.flash ("Saved to preset " + juce::String (r - 140)); }
-            else if (r == 112) pr.restoreFactoryPreset (s);
-            else if (r == 113) { pr.restoreAllFactory(); ed.flash ("Factory presets restored"); }
+            else if (r > 200 && r < 210) { if (NineHandsUserPresets::load (pr, JucePlugin_Name, r - 200)) ed.flash ("User " + juce::String (r - 200) + " loaded"); }
+            else if (r > 300 && r < 310) { if (NineHandsUserPresets::save (pr, JucePlugin_Name, r - 300, { "active", "presetfsw", "preset" })) ed.flash ("Saved to User " + juce::String (r - 300)); }
             else if (r == 120) pr.cycleModes();
             else if (r >= 1000 && r < 1000 + RingProcessor::numLearn)
                 pr.learnTarget.store (pr.learnTarget.load() == r - 1000 ? -1 : r - 1000);
