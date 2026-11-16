@@ -77,8 +77,8 @@ const RingProcessor::LearnDef& RingProcessor::learnDef (int i)
         { "ps",        "Pitch-Shift switch",    -1, learnToggle,     2 },
         { "ph",        "Phaser switch",         -1, learnToggle,     2 },
         { "preset",    "Preset knob",           -1, learnSelector,  10 },   // 0 = live knobs, 1-9 = presets
-        { "presetfsw", "Preset/Tune footswitch",-1, learnFootswitch, 0 },
-        { "active",    "Bypass footswitch",     -1, learnFootswitch, 0 },
+        { "presetfsw", "Preset/Tune",-1, learnFootswitch, 0 },
+        { "active",    "Bypass",     -1, learnFootswitch, 0 },
     };
     return defs[juce::jlimit (0, numLearn - 1, i)];
 }
@@ -245,11 +245,7 @@ bool RingProcessor::handleMidi (juce::MidiBuffer& midi)
             }
         }
 
-        if (m.isProgramChange())
-        {
-            pendingPreset = juce::jlimit (0, 9, m.getProgramChangeNumber());   // PC 0 = live knobs, 1-9 = presets
-        }
-        else if (m.isController() && m.getControllerNumber() < 120)
+        if (m.isController() && m.getControllerNumber() < 120)
         {
             const int c = m.getControllerNumber();
             const int v = m.getControllerValue();
