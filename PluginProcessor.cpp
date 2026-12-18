@@ -800,6 +800,7 @@ void RingProcessor::setStateInformation (const void* data, int size)
             currentSlot = (int) std::lround (pPreset->load());
             programLockStart = juce::Time::getMillisecondCounter();
             uiScaleIdx = juce::jlimit (-1, 2, (int) apvts.state.getProperty ("uiScaleIdx", -1));
+            uiScaleIdx = -1;   // NINEHANDS_SIZE_SESSION : la fenetre rouvre a la taille par defaut du plugin (taille de l'instance gardee pendant la session seulement)
             bypassLatching = (bool) apvts.state.getProperty ("bypassLatching", false);
             midiPresetDown = false; midiBypassHeld = false; tuning = false;
             setParamValue ("presetfsw", 0.0f);                // never restore a stuck footswitch

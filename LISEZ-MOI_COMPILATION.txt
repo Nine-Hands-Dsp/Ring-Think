@@ -1,0 +1,19 @@
+RING THINK v3.2.0 - NINE HANDS | DSP - compilation locale
+
+WINDOWS
+1. Installer une seule fois :
+   - Visual Studio 2022 Community, charge de travail "Developpement Desktop en C++"
+   - CMake (cmake.org, cocher "Add CMake to the PATH")
+   - Git (git-scm.com)
+2. Dezipper ce dossier, par exemple dans C:\Users\Wiga\Desktop\NINE HANDS HUB\VST3\RingThink
+3. Double-cliquer sur COMPILER_WINDOWS.bat
+4. Le VST3 est cree dans build\RingThingSSB_artefacts\Release\VST3\Ring Think.vst3
+   Le copier dans C:\Program Files\Common Files\VST3\ et relancer le scan de Reaper.
+
+Avec NineHands Compilateur : ajouter ce dossier comme projet (il contient CMakeLists.txt) ;
+cible a compiler : RingThingSSB_VST3, configuration Release.
+
+macOS : lancer ./compiler_macos.sh dans le Terminal (Xcode, CMake et Git requis).
+
+Le premier build telecharge JUCE 8.0.15 (Internet requis) ; les suivants sont plus rapides.
+Les dossiers "tools" et "docs" du depot GitHub (scripts d'images, notice) ne sont pas necessaires a la compilation.
