@@ -6,7 +6,7 @@ if(APPLE)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "" FORCE)
 endif()
 
-project(WigaRingThink VERSION 3.2.1)
+project(WigaRingThink VERSION 3.2.2)
 
 include(FetchContent)
 FetchContent_Declare(JUCE
@@ -36,7 +36,7 @@ else()
 endif()
 
 juce_add_plugin(RingThingSSB
-  COMPANY_NAME "NINE HANDS | DSP"
+  COMPANY_NAME "Nine Hands DSP"
   PLUGIN_MANUFACTURER_CODE Wiga
   PLUGIN_CODE WgRt
   FORMATS ${RING_FORMATS}
