@@ -77,7 +77,7 @@ public:
     void cancelMidiLearn() { learnTarget = -1; }
     bool isBypassLatching() const { return bypassLatching.load(); }
     void setBypassLatching (bool b) { bypassLatching = b; }
-    NineHandsSize::OwnSize ownSize;          // taille choisie pour cette fenêtre, enregistrée avec le projet
+    NineHandsSize::OwnSize ownSize;          // taille choisie pour cette fenêtre, le temps de la session
     MidiTarget getLearnTarget() const
     {
         const int lt = learnTarget.load();

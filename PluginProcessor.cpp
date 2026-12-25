@@ -938,7 +938,7 @@ void RingProcessor::getStateInformation (juce::MemoryBlock& dest)
     apvts.state.setProperty ("exprInvert", exprInvert.load(), nullptr);
     apvts.state.setProperty ("exprMin", exprMin.load(), nullptr);
     apvts.state.setProperty ("exprMax", exprMax.load(), nullptr);
-    if (auto xml = apvts.copyState().createXml()) { ownSize.save (*xml); copyXmlToBinary (*xml, dest); }
+    if (auto xml = apvts.copyState().createXml()) copyXmlToBinary (*xml, dest);
 }
 
 void RingProcessor::setStateInformation (const void* data, int size)
@@ -946,7 +946,6 @@ void RingProcessor::setStateInformation (const void* data, int size)
     if (auto xml = getXmlFromBinary (data, size))
         if (xml->hasTagName (apvts.state.getType()))
         {
-            ownSize.load (*xml);
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
             // assignations MIDI Learn (-1 = non assigne ; projet < 2.4 : seulement ccPreset / ccBypass)
             learnTarget = -1;
