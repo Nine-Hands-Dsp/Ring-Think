@@ -25,7 +25,7 @@ int main (int argc, char** argv)
     auto run = [&] { AudioBuffer<float> b (2, 256); MidiBuffer m; for (int i = 0; i < 4; ++i) { b.clear(); proc.processBlock (b, m); } };
     auto shot = [&] (const String& name, int sizeIdx, float scale)
     {
-        re->setScaleIndex (sizeIdx);
+        re->setWindowHeight (RingEditor::sizeHeight (sizeIdx));
         run(); pump (40);
         save (ed->createComponentSnapshot (ed->getLocalBounds(), true, scale), out + "/" + name + ".png");
     };
@@ -47,7 +47,7 @@ int main (int argc, char** argv)
     std::printf ("taille max : %d x %d\n", ed->getWidth(), ed->getHeight());
     save (ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f), out + "/ringthink_max_1x.png");
     save (ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f), out + "/ringthink_max_2x.png");
-    re->setScaleIndex (-1);
+    re->setWindowHeight (RingEditor::sizeHeight (0));
     ed.reset();
 
     // apercu du menu clic droit (meme LookAndFeel que la fenetre)

@@ -3,6 +3,7 @@
 #include <atomic>
 #include <vector>
 #include "NineHandsPresets.h"
+#include "NineHandsSize.h"
 
 enum ModeBits { kRM = 1, kUB = 2, kLB = 4, kPS = 8, kPH = 16 };
 enum class MidiTarget { None = 0, PresetFsw = 1, Bypass = 2 };
@@ -76,7 +77,7 @@ public:
     void cancelMidiLearn() { learnTarget = -1; }
     bool isBypassLatching() const { return bypassLatching.load(); }
     void setBypassLatching (bool b) { bypassLatching = b; }
-    std::atomic<int> uiScaleIdx { -1 };       // taille choisie au menu de cette instance (-1 = taille par defaut), 0..2 = 60 / 75 / 100 %
+    NineHandsSize::OwnSize ownSize;          // taille choisie pour cette fenêtre, enregistrée avec le projet
     MidiTarget getLearnTarget() const
     {
         const int lt = learnTarget.load();

@@ -684,9 +684,8 @@ RingEditor::RingEditor (RingProcessor& p) : AudioProcessorEditor (&p), proc (p)
     setResizeLimits ((int) std::lround (kHeights[0] * aspect), kHeights[0], (int) std::lround (kHeightMax * aspect), kHeightMax);   // jamais plus petit que la taille par defaut
     getConstrainer()->setFixedAspectRatio (aspect);
     hostLock.setLimits ((int) std::lround (kHeights[0] * aspect), kHeights[0], (int) std::lround (kHeightMax * aspect), kHeightMax);
-    // ouverture : taille choisie au menu de cette instance, sinon la taille par defaut choisie dans le menu
-    const int idx = NineHandsWindow::openIndex (JucePlugin_Name, proc.uiScaleIdx.load(), numSizes);
-    setSize ((int) std::lround (sizeHeight (idx) * aspect), sizeHeight (idx));
+    // taille de la fenêtre : celle choisie pour elle (enregistrée avec le projet), sinon la taille par défaut
+    sizeKeeper.open (*this, WigaWindowSize::file (JucePlugin_Name), proc.ownSize, { { 60, sizeHeight (0) }, { 75, sizeHeight (1) }, { 100, sizeHeight (2) } }, kHeightMax, [this] (int h) { setWindowHeight (h); });
 }
 
 RingEditor::~RingEditor()
@@ -711,8 +710,7 @@ void RingEditor::checkRenderer()
 {
     if ((void*) getPeer() != lastPeer || juce::Time::getMillisecondCounter() - lastRendererCheck >= 1000) useSoftwareRenderer();
     hostLock.track (*this);
-    sizeKeeper.tick (*this, getHeight(), [this] { return sizeHeight (NineHandsWindow::openIndex (JucePlugin_Name, proc.uiScaleIdx.load(), numSizes)); },
-                     [this] (int h) { setSize ((int) std::lround (h * (double) kW / (double) kH), h); hostLock.enforce(); });
+    sizeKeeper.tick();
 }
 void RingEditor::resetRenderer() { lastPeer = nullptr; useSoftwareRenderer(); repaint(); }
 void RingEditor::paint (juce::Graphics& g) { g.fillAll (juce::Colour (0xff111112)); }
@@ -726,18 +724,9 @@ void RingEditor::resized()
     content->editorResized();                        // jamais de setSize ici (boucle avec l'hote a 125 / 150 %)
 }
 
-int RingEditor::currentSizeIndex() const
+void RingEditor::setWindowHeight (int h)
 {
-    for (int i = 0; i < numSizes; ++i) if (std::abs (getHeight() - kHeights[i]) <= 2) return i;
-    return -1;
-}
-
-void RingEditor::setScaleIndex (int idx)
-{
-    idx = juce::jlimit (-1, numSizes - 1, idx);
-    proc.uiScaleIdx = idx;
-    const int i = idx < 0 ? WigaWindowSize::defaultIndex (JucePlugin_Name, numSizes) : idx;
-    setSize ((int) std::lround (sizeHeight (i) * (double) kW / (double) kH), sizeHeight (i));
+    setSize ((int) std::lround (h * (double) kW / (double) kH), h);
     hostLock.enforce();
 }
 
@@ -833,8 +822,7 @@ juce::PopupMenu RingEditor::buildContextMenu (int learnIdx)
     menu.addSubMenu ("MIDI", midi);
     menu.addSeparator();
 
-    const char* names[numSizes] = { "60 %", "75 %", "100 %" };
-    menu.addSubMenu ("Plugin Size", NineHandsWindow::sizeMenu (JucePlugin_Name, numSizes, names, kHeights, getHeight()));
+    menu.addSubMenu ("Plugin Size", sizeKeeper.menu());
     menu.addSubMenu ("Glow Intensity", NineHandsWindow::glowMenu (juce::roundToInt (glow * 100.0f)));
     return menu;
 }
@@ -848,9 +836,7 @@ void RingEditor::showContextMenu (int learnIdx)
             if (safe == nullptr || r == 0 || safe->userPresets.handle (r)) return;
             auto& ed = *safe;
             auto& pr = ed.proc;
-            int inst = pr.uiScaleIdx.load();
-            const int sz = NineHandsWindow::handleSize (r, JucePlugin_Name, numSizes, inst);
-            if (sz >= 0) { ed.setScaleIndex (inst); return; }
+            if (ed.sizeKeeper.handle (r)) return;
             if (const int pc = NineHandsWindow::handleGlow (r, JucePlugin_Name))
             {
                 ed.glow = (float) pc / 100.0f;

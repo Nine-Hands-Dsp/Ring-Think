@@ -19,8 +19,7 @@ public:
 
     static constexpr int numSizes = 3;                // 60 % (defaut) / 75 % / 100 %
     static int sizeHeight (int idx);                  // hauteur de fenetre de chaque taille
-    int  currentSizeIndex() const;                    // -1 = taille libre
-    void setScaleIndex (int idx);                     // -1 = taille par defaut choisie, 0..2
+    void setWindowHeight (int h);                     // proportions gardees
     RingProcessor& getProc() { return proc; }
 
     // menus clic droit (design d'Octopus), toujours ouverts a l'endroit du clic
