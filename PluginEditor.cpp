@@ -1,8 +1,5 @@
 #include "PluginEditor.h"
-#include "NineHandsUserPresets.h"
 #include <BinaryData.h>
-#include "WigaWindowSize.h"
-#include "NineHandsGlow.h"
 #include "NHKnob.h"
 #include "Layout.h"
 
@@ -162,7 +159,7 @@ private:
             if (proc.getCurrentSlot() > 0)
             {
                 proc.saveUserPreset (proc.getCurrentSlot());                       // maintien 3 s = enregistrer
-                if (auto* ed = editorOf (this)) ed->flash ("Saved to preset " + juce::String (proc.getCurrentSlot()));
+                if (auto* ed = editorOf (this)) ed->say ("Saved to preset " + juce::String (proc.getCurrentSlot()));
             }
             repaint();
         }
@@ -308,7 +305,7 @@ public:
         addAndMakeVisible (presetSw); presetSw.setBounds (juce::Rectangle<float> (fw, fw).withCentre (layout::fsL).toNearestInt());
         addAndMakeVisible (bypassSw); bypassSw.setBounds (juce::Rectangle<float> (fw, fw).withCentre (layout::fsR).toNearestInt());
 
-        lastModes = proc.getModes(); lastSlot = proc.getCurrentSlot();
+        lastModes = proc.getModes(); lastPresetCounter = proc.presetCounter.load(); presetText = proc.presetLine();
         lastActive = proc.apvts.getRawParameterValue ("active")->load() > 0.5f;
         startTimerHz (30);
     }
@@ -317,14 +314,17 @@ public:
     {
         if (e.mods.isPopupMenu()) { ed.showContextMenu (-1); return; }
         if (! layout::presetRect.contains (e.position)) return;
-        if (statusAlpha > 0.0f) { statusUntil = 0.0; return; }                   // un clic fait revenir la barre de presets
+        statusUntil = 0.0;                                                       // la ligne d'etat ne bloque pas les clics
         const auto r = layout::presetRect;
-        if (e.position.x < r.getX() + arrowW)            proc.loadPreset (juce::jmax (0, proc.getCurrentSlot() - 1));
-        else if (e.position.x > r.getRight() - arrowW)   proc.loadPreset (juce::jmin (9, proc.getCurrentSlot() + 1));
+        if (e.position.x < r.getX() + arrowW)            ed.stepPreset (-1);
+        else if (e.position.x > r.getRight() - arrowW)   ed.stepPreset (1);
         else ed.showPresetMenu (localAreaToGlobal (r.toNearestInt()));
     }
     void mouseMove (const juce::MouseEvent& e) override { setHover (e.position); }
     void mouseExit (const juce::MouseEvent&) override   { setHover ({ -1.0f, -1.0f }); }
+
+    // message apres un choix de preset : il reste affiche, le nom du preset revient ensuite
+    void say (const juce::String& t) { flash (t, 1.8); lastPresetCounter = proc.presetCounter.load(); lastModes = proc.getModes(); }
 
     void flash (const juce::String& t, double seconds)
     {
@@ -399,45 +399,29 @@ private:
     static constexpr const char* kIds[5] = { "blend", "wave", "filter", "fine", "coarse" };
     static constexpr const char* kNames[5] = { "Blend", "Wave", "Filter / Rate", "Fine / Depth", "Coarse" };
 
-    juce::String presetLine() const
-    {
-        const int s = proc.getCurrentSlot();
-        if (s <= 0) return "Live knobs";
-        juce::String t = juce::String (s) + juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 "))
-                       + (proc.isSlotFactory (s) ? juce::String (RingProcessor::factoryNames[s - 1]) : "Preset " + juce::String (s));
-        if (proc.isPresetDirty()) t << "  *";
-        return t;
-    }
-
     void drawBar (juce::Graphics& g)
     {
         // pastille unique (400 x 38, reference Strong Pickle) : presets au repos, ligne d'etat pendant les reglages
         const auto r = layout::presetRect;
-        const bool barHot = hover > 0 && statusAlpha <= 0.0f;
+        const bool barHot = hover > 0;
         g.setColour (barFill);
         g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
         g.setColour (barEdge.withMultipliedAlpha (barHot ? 1.8f : 1.0f));
         g.drawRoundedRectangle (r.reduced (0.5f), r.getHeight() * 0.5f, 1.0f);
         g.setFont (NineHandsMenu::fnt (ed.mediumFace, layout::presetFont));
-        if (statusAlpha > 0.0f)
-        {
-            g.setColour (barInk.withAlpha (statusAlpha));
-            g.drawFittedText (statusText, r.reduced (r.getHeight() * 0.5f, 0.0f).toNearestInt(), juce::Justification::centred, 1, 0.6f);
-        }
-        const float a = 1.0f - statusAlpha;
-        if (a <= 0.0f) return;
         auto arrow = [&] (juce::Rectangle<float> ar, bool left, bool hot)
         {
             juce::Path p; const auto c = ar.getCentre(); const float sz = 5.5f;
             if (left) p.addTriangle (c.x + sz * 0.6f, c.y - sz, c.x + sz * 0.6f, c.y + sz, c.x - sz * 0.8f, c.y);
             else      p.addTriangle (c.x - sz * 0.6f, c.y - sz, c.x - sz * 0.6f, c.y + sz, c.x + sz * 0.8f, c.y);
-            g.setColour (barInk.withAlpha ((hot ? 1.0f : 0.6f) * a));
+            g.setColour (barInk.withAlpha (hot ? 1.0f : 0.6f));
             g.fillPath (p);
         };
         arrow (r.withWidth (arrowW), true, hover == 1);
         arrow (r.withTrimmedLeft (r.getWidth() - arrowW), false, hover == 3);
-        g.setColour (barInk.withAlpha ((hover == 2 ? 1.0f : 0.92f) * a));
-        g.drawFittedText (presetLine(), r.reduced (arrowW, 0.0f).toNearestInt(), juce::Justification::centred, 1, 0.7f);
+        const bool status = statusAlpha > 0.0f;                    // la ligne d'etat remplace le nom du preset entre les fleches
+        g.setColour (barInk.withAlpha (status ? 1.0f : hover == 2 ? 1.0f : 0.92f));
+        g.drawFittedText (status ? statusText : presetText, r.reduced (arrowW, 0.0f).toNearestInt(), juce::Justification::centred, 1, 0.6f);
     }
 
     void setHover (juce::Point<float> p)
@@ -511,6 +495,8 @@ private:
             }
         }
         const int modes = proc.getModes();
+        const int pc = proc.presetCounter.load();
+        if (pc != lastPresetCounter) { lastPresetCounter = pc; lastModes = modes; statusUntil = 0.0; }       // preset charge : son nom tout de suite
         if (modes != lastModes)
         {
             juce::StringArray m;
@@ -570,15 +556,12 @@ private:
         if ((modes ^ drawnModes) & kPH) askRepaint (juce::Rectangle<float> ((float) art.phWhite.getWidth() / layout::pxPerUnit + 4, (float) art.phWhite.getHeight() / layout::pxPerUnit + 4).withCentre (layout::phTxt).toNearestInt());
         drawnModes = modes;
 
-        // pastille : fondu croise presets <-> ligne d'etat (~120 ms a l'apparition, ~300 ms au retour)
-        const float st = juce::Time::getMillisecondCounterHiRes() < statusUntil ? 1.0f : 0.0f;
-        statusAlpha += (st - statusAlpha) * (st > statusAlpha ? 0.45f : 0.30f);
-        if (statusAlpha < 0.005f) statusAlpha = 0.0f;
-        if (statusAlpha > 0.995f) statusAlpha = 1.0f;
-        const auto pl = presetLine();
-        if (changed (drawnStatus, statusAlpha) || statusText != drawnStatusText || pl != drawnPreset)
+        // pastille : nom du preset ou ligne d'etat, toujours entre les fleches
+        statusAlpha = juce::Time::getMillisecondCounterHiRes() < statusUntil && statusText.isNotEmpty() ? 1.0f : 0.0f;       // la ligne d'etat remplace le nom du preset (sans fondu, jamais d'ecran vide) ; les fleches restent
+        const auto pl = proc.presetLine();
+        if (changed (drawnStatus, statusAlpha) || statusText != drawnStatusText || pl != presetText)
         {
-            drawnStatusText = statusText; drawnPreset = pl;
+            drawnStatusText = statusText; presetText = pl;
             askRepaint (layout::presetRect.getSmallestIntegerContainer().expanded (2));
         }
 
@@ -594,13 +577,13 @@ private:
     std::unique_ptr<juce::Drawable> logo;
     std::unique_ptr<nh::Knob> knobs[5];
     float lastKnob[5] {};
-    int lastModes = -1, lastSlot = -1;
+    int lastModes = -1;
     bool lastActive = false, lastTuned = false;
     float lvl[15];
     float drawnLvl[15] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
-    int drawnModes = -1, drawnSlot = -1, hover = 0, glowTick = 0;
+    int drawnModes = -1, drawnSlot = -1, hover = 0, glowTick = 0, lastPresetCounter = 0;
     bool drawnHeld = false, drawnRingPreset = false, drawnRingBypass = false;
-    juce::String statusText, drawnStatusText, drawnPreset;
+    juce::String statusText, drawnStatusText, presetText;
     double statusUntil = 0.0;
     float statusAlpha = 0.0f, drawnStatus = -1.0f;
 
@@ -635,9 +618,8 @@ RingEditor::RingEditor (RingProcessor& p) : AudioProcessorEditor (&p), proc (p)
     setResizeLimits ((int) std::lround (kHeights[0] * aspect), kHeights[0], (int) std::lround (kHeightMax * aspect), kHeightMax);   // jamais plus petit que la taille par defaut
     getConstrainer()->setFixedAspectRatio (aspect);
     hostLock.setLimits ((int) std::lround (kHeights[0] * aspect), kHeights[0], (int) std::lround (kHeightMax * aspect), kHeightMax);
-    // ouverture : taille enregistree pour cette instance (projet), sinon la taille par defaut choisie dans le menu
-    const int saved = juce::jlimit (-1, 2, proc.uiScaleIdx.load());
-    const int idx = saved >= 0 ? saved : WigaWindowSize::defaultIndex (JucePlugin_Name, numSizes);
+    // ouverture : taille choisie au menu de cette instance, sinon la taille par defaut choisie dans le menu
+    const int idx = NineHandsWindow::openIndex (JucePlugin_Name, proc.uiScaleIdx.load(), numSizes);
     setSize ((int) std::lround (sizeHeight (idx) * aspect), sizeHeight (idx));
 }
 
@@ -663,6 +645,8 @@ void RingEditor::checkRenderer()
 {
     if ((void*) getPeer() != lastPeer || juce::Time::getMillisecondCounter() - lastRendererCheck >= 1000) useSoftwareRenderer();
     hostLock.track (*this);
+    sizeKeeper.tick (*this, getHeight(), [this] { return sizeHeight (NineHandsWindow::openIndex (JucePlugin_Name, proc.uiScaleIdx.load(), numSizes)); },
+                     [this] (int h) { setSize ((int) std::lround (h * (double) kW / (double) kH), h); hostLock.enforce(); });
 }
 void RingEditor::resetRenderer() { lastPeer = nullptr; useSoftwareRenderer(); repaint(); }
 void RingEditor::paint (juce::Graphics& g) { g.fillAll (juce::Colour (0xff111112)); }
@@ -692,6 +676,13 @@ void RingEditor::setScaleIndex (int idx)
 }
 
 void RingEditor::flash (const juce::String& text, double seconds) { content->flash (text, seconds); }
+void RingEditor::say (const juce::String& text) { content->say (text); }
+
+// « Live knobs », les 9 presets de la pedale, puis ceux du dossier
+void RingEditor::stepPreset (int delta)
+{
+    userPresets.step (delta, proc.isFolderPreset() ? NineHandsPresets::userIndex : proc.getCurrentSlot(), 10, [this] (int i) { proc.loadPreset (i); });
+}
 
 // ------------------------------------------------------------------ menus (design d'Octopus, NineHandsMenu.h)
 void RingEditor::showPresetMenu (juce::Rectangle<int> screenArea)
@@ -699,18 +690,19 @@ void RingEditor::showPresetMenu (juce::Rectangle<int> screenArea)
     juce::PopupMenu m;
     m.setLookAndFeel (&menuLnf);
     const int slot = proc.getCurrentSlot();
-    NineHandsMenu::addHeader (m, menuLnf.f, NineHandsMenu::icoPreset, menuAccent, "Presets",
-                              slot > 0 ? "Preset " + juce::String (slot) : juce::String ("Live knobs"));
+    NineHandsMenu::addHeader (m, menuLnf.f, NineHandsMenu::icoPreset, menuAccent, "Presets", proc.presetLine());
     for (int s = 1; s <= 9; ++s)
-        m.addItem (100 + s, "Preset " + juce::String (s) + (proc.isSlotFactory (s) ? "  " + juce::String (RingProcessor::factoryNames[s - 1]) : juce::String ("  (user)")),
-                   true, slot == s);
-    m.addItem (100, "Live knobs (no preset)", true, slot == 0);
+        NineHandsMenu::addItem (m, 100 + s, "Preset " + juce::String (s) + (proc.isSlotFactory (s) ? "  " + juce::String (RingProcessor::factoryNames[s - 1]) : juce::String ("  (User)")),
+                                NineHandsMenu::icoDot, true, slot == s);
+    m.addItem (100, "Live Knobs (No Preset)", true, slot == 0 && ! proc.isFolderPreset() && proc.getFactorySound() < 0);
     m.addSeparator();
-    m.addItem (110, "Load the factory Phaser sound");
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (screenArea),
+    m.addItem (110, "Load The Factory Phaser Sound", true, proc.getFactorySound() == 9);
+    m.addSeparator();
+    userPresets.add (m, proc.isFolderPreset() && ! proc.isPresetDirty() ? NineHandsPresets::userIndex : NineHandsPresets::editedIndex);
+    m.showMenuAsync (NineHandsWindow::centredOn (m, menuLnf, screenArea),
         [safe = juce::Component::SafePointer<RingEditor> (this)] (int r)
         {
-            if (safe == nullptr || r == 0) return;
+            if (safe == nullptr || r == 0 || safe->userPresets.handle (r)) return;
             if (r >= 100 && r <= 109) safe->proc.loadPreset (r - 100);
             else if (r == 110) safe->proc.loadFactorySound (9);
         });
@@ -722,7 +714,7 @@ juce::PopupMenu RingEditor::buildContextMenu (int learnIdx)
     juce::PopupMenu menu;
     menu.setLookAndFeel (&menuLnf);
     const int lt = proc.learnTarget.load();
-    auto assign = [this] (int i) { const auto as = proc.learnAssignText (i); return as == "none" ? juce::String ("not assigned") : as; };
+    auto assign = [this] (int i) { const auto as = proc.learnAssignText (i); return as == "none" ? juce::String ("Not Assigned") : as; };
     if (learnIdx >= 0)
     {
         // menu d'une commande (tronc commun) : en-tete, MIDI Learn, Clear MIDI, Cancel MIDI learn
@@ -731,18 +723,18 @@ juce::PopupMenu RingEditor::buildContextMenu (int learnIdx)
         addHeader (menu, menuLnf.f, ico, menuAccent, name, "MIDI: " + assign (learnIdx));
         menu.addItem (1000 + learnIdx, "MIDI Learn: " + name, true, lt == learnIdx);
         menu.addItem (1100 + learnIdx, "Clear MIDI: " + name, proc.learnAssignText (learnIdx) != "none");
-        menu.addItem (1200, "Cancel MIDI learn", lt >= 0);
+        menu.addItem (1200, "Cancel MIDI Learn", lt >= 0);
         return menu;
     }
 
-    addHeader (menu, menuLnf.f, icoPedal, menuAccent, "Ring Think", "Ring modulator  v" + juce::String (JucePlugin_VersionString));
+    addHeader (menu, menuLnf.f, icoPedal, menuAccent, "Ring Think", "Ring Modulator  v" + juce::String (JucePlugin_VersionString));
     juce::PopupMenu factory;
     for (int i = 0; i < 10; ++i)
-        NineHandsMenu::addItem (factory, 130 + i, juce::String (i + 1) + ". " + RingProcessor::factoryNames[i], icoDot);
-    menu.addSubMenu ("Factory presets", factory);
-    NineHandsUserPresets::addMenus (menu, JucePlugin_Name, 200, 300, -1);      // presets utilisateur User 1-9 (fichier commun)
+        NineHandsMenu::addItem (factory, 130 + i, juce::String (i + 1) + ". " + RingProcessor::factoryNames[i], icoDot, true, proc.getFactorySound() == i);
+    menu.addSubMenu ("Factory Presets", factory);
+    userPresets.add (menu, proc.isFolderPreset() && ! proc.isPresetDirty() ? NineHandsPresets::userIndex : NineHandsPresets::editedIndex);
     menu.addSeparator();
-    NineHandsMenu::addItem (menu, 120, "Mode combination", icoKnob);
+    NineHandsMenu::addItem (menu, 120, "Mode Combination", icoKnob);
     menu.addSeparator();
 
     juce::PopupMenu midi;
@@ -750,16 +742,16 @@ juce::PopupMenu RingEditor::buildContextMenu (int learnIdx)
     for (int i = 0; i < RingProcessor::numLearn; ++i)
         NineHandsMenu::addItem (midi, 1000 + i, juce::String ("Learn: ") + RingProcessor::learnDef (i).name + " (" + assign (i) + ")", i >= RingProcessor::lPresetFsw ? icoSwitch : icoMidi, true, lt == i);
     midi.addSeparator();
-    midi.addItem (1200, "Cancel MIDI learn", lt >= 0);
-    midi.addItem (1201, "Clear all MIDI assignments");
+    midi.addItem (1200, "Cancel MIDI Learn", lt >= 0);
+    midi.addItem (1201, "Clear All MIDI Assignments");
     midi.addSeparator();
     NineHandsWindow::addMidiFootswitchMode (midi, proc.isBypassLatching());
     menu.addSubMenu ("MIDI", midi);
     menu.addSeparator();
 
     const char* names[numSizes] = { "60 %", "75 %", "100 %" };
-    menu.addSubMenu ("Plugin size", NineHandsWindow::sizeMenu (JucePlugin_Name, numSizes, names, kHeights, getHeight()));
-    menu.addSubMenu ("Glow intensity", NineHandsWindow::glowMenu (juce::roundToInt (glow * 100.0f)));
+    menu.addSubMenu ("Plugin Size", NineHandsWindow::sizeMenu (JucePlugin_Name, numSizes, names, kHeights, getHeight()));
+    menu.addSubMenu ("Glow Intensity", NineHandsWindow::glowMenu (juce::roundToInt (glow * 100.0f)));
     return menu;
 }
 
@@ -769,7 +761,7 @@ void RingEditor::showContextMenu (int learnIdx)
     menu.showMenuAsync (juce::PopupMenu::Options().withMousePosition(),          // toujours la ou l'on clique
         [safe = juce::Component::SafePointer<RingEditor> (this)] (int r)
         {
-            if (safe == nullptr || r == 0) return;
+            if (safe == nullptr || r == 0 || safe->userPresets.handle (r)) return;
             auto& ed = *safe;
             auto& pr = ed.proc;
             int inst = pr.uiScaleIdx.load();
@@ -785,8 +777,6 @@ void RingEditor::showContextMenu (int learnIdx)
             if      (r == NineHandsWindow::idLatch)     pr.setBypassLatching (true);
             else if (r == NineHandsWindow::idMomentary) pr.setBypassLatching (false);
             else if (r >= 130 && r < 140) pr.loadFactorySound (r - 130);
-            else if (r > 200 && r < 210) { if (NineHandsUserPresets::load (pr, JucePlugin_Name, r - 200)) ed.flash ("User " + juce::String (r - 200) + " loaded"); }
-            else if (r > 300 && r < 310) { if (NineHandsUserPresets::save (pr, JucePlugin_Name, r - 300, { "active", "presetfsw", "preset" })) ed.flash ("Saved to User " + juce::String (r - 300)); }
             else if (r == 120) pr.cycleModes();
             else if (r >= 1000 && r < 1000 + RingProcessor::numLearn)
                 pr.learnTarget.store (pr.learnTarget.load() == r - 1000 ? -1 : r - 1000);

@@ -614,6 +614,38 @@ void RingProcessor::loadPreset (int slot)
     currentSlot = slot;
     setParamValue ("preset", (float) slot);
     if (slot > 0) applyPresetData (userPresets[slot - 1]);
+    extra = -1; ++presetCounter;
+}
+
+void RingProcessor::setExtra (int e)
+{
+    currentSlot = 0; setParamValue ("preset", 0.0f);
+    extra = e; extraRef = captureCurrent(); ++presetCounter;
+}
+
+// presets du dossier : reglages de la pedale (ni bypass, ni footswitch, ni numero de preset) et accordage
+void RingProcessor::writePreset (juce::XmlElement& x) const
+{
+    NineHandsPresets::writeParameters (*this, x, { "active", "presetfsw", "preset" });
+    x.setAttribute ("tunedHz", (double) (tunedActive.load() ? tunedHz.load() : 0.0f));
+}
+
+void RingProcessor::readPreset (const juce::XmlElement& x)
+{
+    NineHandsPresets::readParameters (*this, x, { "active", "presetfsw", "preset" });
+    tunedCoarse = pCoarse->load(); tunedFine = pFine->load();
+    tunedHz = (float) x.getDoubleAttribute ("tunedHz", 0.0);
+    tunedActive = tunedHz.load() > 0.0f;
+}
+
+juce::String RingProcessor::presetLine() const
+{
+    const bool edited = isPresetDirty();
+    if (extra == extraFolder) return presets.line (edited ? NineHandsPresets::editedIndex : NineHandsPresets::userIndex, 0, [] (int) { return juce::String(); });
+    if (extra >= 0) return juce::String (factoryNames[extra]) + (edited ? " *" : "");
+    if (currentSlot < 1) return "Live knobs";
+    return juce::String (currentSlot) + juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 "))
+             + (isSlotFactory (currentSlot) ? juce::String (factoryNames[currentSlot - 1]) : "Preset " + juce::String (currentSlot)) + (edited ? " *" : "");
 }
 
 void RingProcessor::requestNextPreset()
@@ -623,8 +655,8 @@ void RingProcessor::requestNextPreset()
 
 bool RingProcessor::isPresetDirty() const
 {
-    if (currentSlot < 1) return false;
-    const auto& p = userPresets[currentSlot - 1];
+    if (currentSlot < 1 && extra < 0) return false;
+    const auto& p = extra >= 0 ? extraRef : userPresets[currentSlot - 1];
     const auto c = captureCurrent();
     auto d = [] (float a, float b) { return std::abs (a - b) > 0.002f; };
     return d (c.blend, p.blend) || d (c.wave, p.wave) || d (c.filter, p.filter)
@@ -646,6 +678,7 @@ void RingProcessor::saveUserPreset (int slot)
     userPresets[slot - 1] = captureCurrent();
     writeUserPresetsToDisk();
     lastSaveMs = juce::Time::getMillisecondCounter();
+    ++presetCounter;
 }
 
 void RingProcessor::restoreFactoryPreset (int slot)
@@ -752,8 +785,8 @@ void RingProcessor::timerCallback()
     const int prog = pendingProgram.exchange (-1);
     if (prog >= 0)
     {
-        currentSlot = 0; setParamValue ("preset", 0.0f);
         applyPresetData (factoryPreset (prog));
+        setExtra (prog);
     }
     const int v = pendingPreset.exchange (-1);
     if (v >= 0 && v != currentSlot) loadPreset (v);
@@ -772,7 +805,9 @@ void RingProcessor::getStateInformation (juce::MemoryBlock& dest)
     apvts.state.setProperty ("noteBypass", noteBypass.load(), nullptr);
     apvts.state.setProperty ("tunedHz", (double) tunedHz.load(), nullptr);
     apvts.state.setProperty ("tunedActive", tunedActive.load(), nullptr);
-    apvts.state.setProperty ("uiScaleIdx", uiScaleIdx.load(), nullptr);
+    apvts.state.setProperty ("extraPreset", extra, nullptr);
+    apvts.state.setProperty ("extraEdited", extra >= 0 && isPresetDirty(), nullptr);
+    presets.store (apvts.state);
     apvts.state.setProperty ("bypassLatching", bypassLatching.load(), nullptr);
     if (auto xml = apvts.copyState().createXml()) copyXmlToBinary (*xml, dest);
 }
@@ -799,11 +834,15 @@ void RingProcessor::setStateInformation (const void* data, int size)
             tunedCoarse = pCoarse->load(); tunedFine = pFine->load();
             currentSlot = (int) std::lround (pPreset->load());
             programLockStart = juce::Time::getMillisecondCounter();
-            uiScaleIdx = juce::jlimit (-1, 2, (int) apvts.state.getProperty ("uiScaleIdx", -1));
-            uiScaleIdx = -1;   // NINEHANDS_SIZE_SESSION : la fenetre rouvre a la taille par defaut du plugin (taille de l'instance gardee pendant la session seulement)
             bypassLatching = (bool) apvts.state.getProperty ("bypassLatching", false);
             midiPresetDown = false; midiBypassHeld = false; tuning = false;
             setParamValue ("presetfsw", 0.0f);                // never restore a stuck footswitch
+            extra = juce::jlimit (-1, extraFolder, (int) apvts.state.getProperty ("extraPreset", -1));
+            if (currentSlot > 0 || (extra > 9 && extra != extraFolder)) extra = -1;
+            presets.restore (apvts.state, isFolderPreset() ? NineHandsPresets::userIndex : 0);
+            extraRef = captureCurrent();
+            if ((bool) apvts.state.getProperty ("extraEdited", false)) extraRef.blend = -1.0f;      // deja modifie dans le projet
+            ++presetCounter;
         }
 }
 

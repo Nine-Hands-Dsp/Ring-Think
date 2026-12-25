@@ -2,6 +2,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <atomic>
 #include <vector>
+#include "NineHandsPresets.h"
 
 enum ModeBits { kRM = 1, kUB = 2, kLB = 4, kPS = 8, kPH = 16 };
 enum class MidiTarget { None = 0, PresetFsw = 1, Bypass = 2 };
@@ -55,6 +56,14 @@ public:
     bool isPresetDirty() const;
     bool isSlotFactory (int slot1to9) const;   // le preset n'a pas ete reenregistre : on peut afficher son nom d'usine
     void requestNextPreset();
+    juce::String presetLine() const;           // texte de la barre de presets
+
+    // presets du dossier choisi (NineHandsPresets.h), en plus des 9 presets de la pedale
+    NineHandsPresets::Library presets { JucePlugin_Name, [this] (juce::XmlElement& x) { writePreset (x); }, [this] (const juce::XmlElement& x) { readPreset (x); },
+                                        [this] { setExtra (extraFolder); }, [] (NineHandsPresets::Library& l) { l.importSlots (l.appData().getChildFile ("Ring Think").getChildFile ("UserPresets.xml")); } };
+    bool isFolderPreset() const { return extra == extraFolder; }        // dernier preset charge = un preset du dossier
+    int  getFactorySound() const { return extra >= 0 && extra < 10 ? extra : -1; }      // son d'usine charge par le menu
+    std::atomic<int> presetCounter { 0 };      // +1 a chaque preset charge : la fenetre affiche son nom tout de suite
     void cycleModes();
     int  getModes() const;
     juce::uint32 lastSaveMs = 0;
@@ -67,7 +76,7 @@ public:
     void cancelMidiLearn() { learnTarget = -1; }
     bool isBypassLatching() const { return bypassLatching.load(); }
     void setBypassLatching (bool b) { bypassLatching = b; }
-    std::atomic<int> uiScaleIdx { -1 };       // -1 = taille par defaut choisie (menu Default size), 0..2 = 60 / 75 / 100 %
+    std::atomic<int> uiScaleIdx { -1 };       // taille choisie au menu de cette instance (-1 = taille par defaut), 0..2 = 60 / 75 / 100 %
     MidiTarget getLearnTarget() const
     {
         const int lt = learnTarget.load();
@@ -114,6 +123,9 @@ private:
     static juce::File getPresetFile();
     void loadUserPresetsFromDisk();
     void writeUserPresetsToDisk();
+    void writePreset (juce::XmlElement&) const;
+    void readPreset (const juce::XmlElement&);
+    void setExtra (int e);                     // son charge hors des 9 presets de la pedale
 
     Chan chans[2];
     double sr = 44100.0;
@@ -162,6 +174,9 @@ private:
     int currentSlot = 0, currentProgram = 0;
     juce::uint32 programLockStart = 0;
     PresetData userPresets[9];
+    static constexpr int extraFolder = 100;
+    int extra = -1;                            // -1 = preset de la pedale ou potards libres, 0..9 = son d'usine, 100 = preset du dossier
+    PresetData extraRef;                       // ses reglages, pour savoir s'il a ete modifie
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RingProcessor)
 };
