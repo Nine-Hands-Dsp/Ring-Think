@@ -68,17 +68,18 @@ const RingProcessor::LearnDef& RingProcessor::learnDef (int i)
     {
         { "blend",     "Blend",                 -1, learnContinuous, 0 },
         { "wave",      "Wave",                  -1, learnContinuous, 0 },
-        { "filter",    "Filter/Rate",           -1, learnContinuous, 0 },
-        { "fine",      "Fine/Depth",            -1, learnContinuous, 0 },
+        { "filter",    "Filter / Rate",         -1, learnContinuous, 0 },
+        { "fine",      "Fine / Depth",          -1, learnContinuous, 0 },
         { "coarse",    "Coarse",                -1, learnContinuous, 0 },
-        { "rm",        "RM button",             -1, learnToggle,     2 },   // >= 64 : on
-        { "ub",        "UB button",             -1, learnToggle,     2 },
-        { "lb",        "LB button",             -1, learnToggle,     2 },
-        { "ps",        "Pitch-Shift switch",    -1, learnToggle,     2 },
-        { "ph",        "Phaser switch",         -1, learnToggle,     2 },
-        { "preset",    "Preset knob",           -1, learnSelector,  10 },   // 0 = live knobs, 1-9 = presets
-        { "presetfsw", "Preset/Tune",-1, learnFootswitch, 0 },
-        { "active",    "Bypass",     -1, learnFootswitch, 0 },
+        { "rm",        "RM Button",             -1, learnToggle,     2 },   // >= 64 : on
+        { "ub",        "UB Button",             -1, learnToggle,     2 },
+        { "lb",        "LB Button",             -1, learnToggle,     2 },
+        { "ps",        "Pitch-Shift Switch",    -1, learnToggle,     2 },
+        { "ph",        "Phaser Switch",         -1, learnToggle,     2 },
+        { "preset",    "Preset Knob",           -1, learnSelector,  10 },   // 0 = live knobs, 1-9 = presets
+        { "presetfsw", "Preset / Tune",         -1, learnFootswitch, 0 },
+        { "active",    "Bypass",                -1, learnFootswitch, 0 },
+        { "expr",      "Expression Pedal",      -1, learnContinuous, 0 },
     };
     return defs[juce::jlimit (0, numLearn - 1, i)];
 }
@@ -113,12 +114,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout RingProcessor::createLayout(
     using namespace juce;
     std::vector<std::unique_ptr<RangedAudioParameter>> p;
     auto f = [&p] (const char* id, const char* name, float def) {
-        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, NormalisableRange<float> (0.0f, 1.0f), def));
+        auto attr = AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v * 100.0f)) + " %"; });
+        if (String (id) == "wave")
+            attr = AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return RingProcessor::waveName (v); });
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, NormalisableRange<float> (0.0f, 1.0f), def, attr));
     };
     f ("blend", "Blend", 0.6f);          // defaults = factory "Ring Mod" sound
     f ("wave", "Wave", 0.25f);
-    f ("filter", "Filter/Rate", 0.8f);
-    f ("fine", "Fine/Depth", 0.5f);
+    f ("filter", "Filter / Rate", 0.8f);
+    f ("fine", "Fine / Depth", 0.5f);
     f ("coarse", "Coarse", 0.8f);
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "rm", 1 }, "Mode RM", true));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "ub", 1 }, "Mode UB", false));
@@ -126,10 +130,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout RingProcessor::createLayout(
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "ps", 1 }, "Mode Pitch Shift", false));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "ph", 1 }, "Mode Phaser", false));
     p.push_back (std::make_unique<AudioParameterInt>  (ParameterID { "preset", 1 }, "Preset", 0, 9, 0));
-    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "active", 1 }, "Effect On (Bypass switch)", true));
-    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "presetfsw", 1 }, "Preset/Tune Footswitch", false));
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "active", 1 }, "Effect On (Bypass Switch)", true));
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "presetfsw", 1 }, "Preset / Tune Footswitch", false));
+    f ("expr", "Expression Pedal", 0.0f);   // position de la pedale (0 = talon, 1 = pointe), avant inversion
     return { p.begin(), p.end() };
 }
+
+float RingProcessor::waveRms[RingProcessor::numWaveRms] = {};
 
 RingProcessor::RingProcessor()
     : AudioProcessor (BusesProperties()
@@ -144,12 +151,21 @@ RingProcessor::RingProcessor()
     pPS = apvts.getRawParameterValue ("ps");         pPH = apvts.getRawParameterValue ("ph");
     pActive = apvts.getRawParameterValue ("active");
     pFsw = apvts.getRawParameterValue ("presetfsw"); pPreset = apvts.getRawParameterValue ("preset");
+    pExpr = apvts.getRawParameterValue ("expr");
     for (int i = 0; i < numQueued; ++i)
     {
         queuedPtr[i] = apvts.getRawParameterValue (learnDef (i).id);
         pendingValue[i].store (0.0f); pendingSet[i].store (false);
     }
     resetMidiMap();
+    if (waveRms[0] == 0.0f)
+        for (int k = 0; k < numWaveRms; ++k)
+        {
+            const float w = (float) k / (float) (numWaveRms - 1);
+            double acc = 0.0;
+            for (int i = 0; i < 2048; ++i) { const float v = morphWave ((float) i / 2048.0f, 1.0f / 2048.0f, w); acc += (double) v * v; }
+            waveRms[k] = (float) std::sqrt (acc / 2048.0);
+        }
 
     programLockStart = juce::Time::getMillisecondCounter();
     for (int i = 0; i < 9; ++i) userPresets[i] = factoryPreset (i);
@@ -166,40 +182,60 @@ RingProcessor::~RingProcessor()
 
 bool RingProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 {
-    return l.getMainInputChannelSet() == l.getMainOutputChannelSet()
-        && (l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo()
-         || l.getMainOutputChannelSet() == juce::AudioChannelSet::mono());
+    // mono > mono, stereo > stereo, et mono > stereo comme la pedale (une entree, deux sorties)
+    const auto in = l.getMainInputChannelSet(), out = l.getMainOutputChannelSet();
+    if (out == juce::AudioChannelSet::stereo()) return in == juce::AudioChannelSet::stereo() || in == juce::AudioChannelSet::mono();
+    return out == juce::AudioChannelSet::mono() && in == juce::AudioChannelSet::mono();
 }
 
-void RingProcessor::prepareToPlay (double sampleRate, int)
+void RingProcessor::resetDsp()
 {
-    sr = sampleRate;
     for (auto& c : chans)
     {
         c = Chan();
         for (int k = 0; k < 4; ++k) { c.p1[k].a2 = (float) (hA1[k] * hA1[k]); c.p2[k].a2 = (float) (hA2[k] * hA2[k]); }
     }
     for (auto& row : phS) for (auto& v : row) v = 0.f;
-    phFb[0] = phFb[1] = 0.f; phLfoPhase = 0.f;
+    phFb[0] = phFb[1] = 0.f;
+    for (auto& b : psBuf) std::fill (b.begin(), b.end(), 0.0f);
+    psPh[0] = 0.0f; psPh[1] = 0.5f; psW[0] = psW[1] = psTargetW = (float) psWin; psHold = 0;
+}
+
+void RingProcessor::prepareToPlay (double sampleRate, int)
+{
+    sr = sampleRate;
+    phLfoPhase = 0.f;
     midiPresetDown = false; midiBypassHeld = false; prevDown = false; holdSamples = 0.0; tuning = false;
     psWin = juce::jmax (256, (int) (0.04 * sr));
-    // window up to psWin + 2 periods of the lowest tracked note (40 Hz)
-    const int size = juce::nextPowerOfTwo (psWin + 2 * (int) (sr / 40.0) + 64);
+    // window up to psWin + 2 periods of the lowest tracked note (30 Hz : 7 cordes en G et plus bas)
+    const int size = juce::nextPowerOfTwo (psWin + 2 * (int) (sr / 30.0) + 64);
     for (auto& b : psBuf) b.assign ((size_t) size, 0.0f);
     psMask = size - 1; psPos = 0;
-    psPh[0] = 0.0f; psPh[1] = 0.5f; psW[0] = psW[1] = psTargetW = (float) psWin; psHold = 0;
+    resetDsp();
+    idle = false;
 
     tuneBuf.assign ((size_t) tuneSize, 0.0f);
     tuneWork.assign ((size_t) tuneSize, 0.0f);
     yinD.assign ((size_t) 3100, 0.0f);
     tuneWrite = 0; tuneCounter = 0;
 
-    freqSm.reset (sr, 0.03);  freqSm.setCurrentAndTargetValue (10.0f);
+    freqSm.reset (sr, 0.03);  freqSm.setCurrentAndTargetValue (std::log (10.0f));   // lissage en octaves : pas de marches dans le grave
     blendSm.reset (sr, 0.02); blendSm.setCurrentAndTargetValue (pBlend->load());
     cutSm.reset (sr, 0.02);   cutSm.setCurrentAndTargetValue (20000.0f);
     psBaseSm.reset (sr, 0.03); psBaseSm.setCurrentAndTargetValue (0.0f);
     depthSm.reset (sr, 0.03);  depthSm.setCurrentAndTargetValue (0.0f);
     activeSm.reset (sr, 0.01); activeSm.setCurrentAndTargetValue (pActive->load() > 0.5f ? 1.0f : 0.0f);
+
+    exprK = 1.0f - std::exp (-juce::MathConstants<float>::twoPi * 25.0f / (float) sr);
+    exprCur = exprTarget = exprS1 = exprS2 = pExpr->load();
+    exprRemain = 0; exprStep = 0.f; sampleClock = 0; lastExprCC = -1; lastExprMidi = -1000000;
+}
+
+void RingProcessor::exprRampTo (float target, int samples)
+{
+    exprTarget = target;
+    exprRemain = juce::jmax (1, samples);
+    exprStep = (exprTarget - exprCur) / (float) exprRemain;
 }
 
 int RingProcessor::getModes() const
@@ -229,6 +265,7 @@ bool RingProcessor::handleMidi (juce::MidiBuffer& midi)
                 ccMap[lt].store (cc);
                 if (lt == lPresetFsw) notePreset = -1;
                 if (lt == lBypass)    { noteBypass = -1; midiBypassHeld = m.getControllerValue() >= 64; }
+                if (lt == lExpr)      { exprOn = true; exprMin = 127; exprMax = 0; }   // pedale apprise : active, course reapprise
                 lastLearned.store (lt);
                 learnTarget.store (-1);
                 continue;
@@ -274,6 +311,19 @@ bool RingProcessor::handleMidi (juce::MidiBuffer& midi)
                     if (edge) { pendingToggle = true; }
                     midiBypassHeld = on;
                 }
+                else if (j == lExpr)                             // pedale d'expression : course apprise, zones mortes, rampe
+                {
+                    int mn = exprMin.load(), mx = exprMax.load();
+                    if (v < mn) { mn = v; exprMin.store (v); }
+                    if (v > mx) { mx = v; exprMax.store (v); }
+                    float pos = (mx - mn >= 24) ? (float) (v - mn) / (float) (mx - mn) : (float) v / 127.0f;
+                    pos = juce::jlimit (0.0f, 1.0f, (pos - 0.02f) / 0.96f);
+                    const juce::int64 at = sampleClock + meta.samplePosition;
+                    const int gap = lastExprCC < 0 ? 64 : (int) juce::jlimit<juce::int64> (32, (juce::int64) (0.06 * sr), at - lastExprCC);
+                    lastExprCC = at; lastExprMidi = at;
+                    exprRampTo (pos, gap);
+                    pendingExprValue.store (pos); pendingExprSet.store (true);
+                }
             }
         }
         else if (m.isNoteOn())
@@ -304,7 +354,7 @@ juce::String RingProcessor::getMidiDescription (MidiTarget t) const
 float RingProcessor::detectPitch()
 {
     const int N = tuneSize, W = 1024;
-    const int tauMax = juce::jmin ((int) (sr / 40.0), 3000, N - W - 1);
+    const int tauMax = juce::jmin ((int) (sr / 30.0), 3000, N - W - 1);
     const int tauMin = juce::jmax (2, (int) (sr / 1500.0));
     if (tauMax <= tauMin + 2) return 0.0f;
 
@@ -357,8 +407,10 @@ void RingProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffe
 {
     juce::ScopedNoDenormals noDenormals;
     const int n = buf.getNumSamples();
+    const int nIn = getTotalNumInputChannels(), nOut = getTotalNumOutputChannels();
+    for (int c = nIn; c < nOut; ++c) buf.clear (c, 0, n);
+    if (nIn == 1 && nOut >= 2 && buf.getNumChannels() >= 2) buf.copyFrom (1, 0, buf, 0, 0, n);   // une entree, deux sorties
     const int nCh = juce::jmin (buf.getNumChannels(), 2);
-    for (int c = getTotalNumInputChannels(); c < getTotalNumOutputChannels(); ++c) buf.clear (c, 0, n);
 
     const bool midiPressed = handleMidi (midi);
 
@@ -381,9 +433,25 @@ void RingProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffe
         }
     }
 
+    // pedale d'expression pilotee par l'automation du DAW (pas de MIDI recu depuis 0,25 s)
+    if (sampleClock - lastExprMidi > (juce::int64) (0.25 * sr))
+    {
+        const float pv = pExpr->load (std::memory_order_relaxed);
+        if (std::abs (pv - exprTarget) > 1.0e-4f) exprRampTo (pv, n);
+    }
+
     const bool active = pActive->load() > 0.5f;
     activeSm.setTargetValue (active ? 1.0f : 0.0f);
-    if (! active && ! activeSm.isSmoothing()) return;
+    if (! active && ! activeSm.isSmoothing())
+    {
+        // effet coupe : on avance la pedale d'expression, et les memoires seront remises a zero au retour (pas de vieux son)
+        for (int s = 0; s < n; ++s) { if (exprRemain > 0 && --exprRemain == 0) exprCur = exprTarget; else if (exprRemain > 0) exprCur += exprStep; }
+        exprS1 = exprS2 = exprCur;
+        idle = true;
+        sampleClock += n;
+        return;
+    }
+    if (idle) { resetDsp(); idle = false; }
 
     // potards : valeur MIDI encore en file prise tout de suite (sans attendre le timer), puis lissage habituel
     const float blend = eff (0), wave = eff (1), filter = eff (2);
@@ -393,53 +461,81 @@ void RingProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffe
     const bool ph = (modes & kPH) != 0;
     const bool ssb = ub || lb, ringAny = rm || ssb;
 
+    // sorties comme la pedale : effet a gauche et sec a droite ; en UB ou LB seul, bande haute / basse separees
+    const bool split = stereoMode.load() == 0 && nCh == 2;
+    const bool ssbSplit = split && ssb && ! rm && (ub != lb);
+
+    // pedale d'expression : FINE a fond a gauche en RM / UB / LB (COARSE = course) ; en PS, talon = sans decalage
+    const bool eOn = exprOn.load();
+    const bool exprRing = eOn && ringAny && fineExprZone (fine);
+    const bool exprPs = eOn && ps;
+    const bool inv = exprInvert.load();
+
     if (tunedActive.load() && (std::abs (coarse - tunedCoarse) > 1e-3f || std::abs (fine - tunedFine) > 1e-3f))
         tunedActive = false;
 
-    const float fHz = tunedActive.load() ? tunedHz.load()
-                                         : 0.1f * std::pow (23900.0f, coarse) * (1.0f + (fine - 0.5f) * 0.66f);
-    freqSm.setTargetValue (juce::jlimit (0.05f, 4000.0f, fHz));
+    const float fHz = tunedActive.load() ? tunedHz.load() : carrierHz (coarse, fine);
+    freqSm.setTargetValue (std::log (juce::jlimit (0.05f, 4000.0f, fHz)));
     blendSm.setTargetValue (blend);
-    const float cutoff = juce::jmin (20.0f * std::pow (1000.0f, filter), (float) (0.45 * sr));
-    cutSm.setTargetValue (cutoff);
-    const bool lpfOn = filter < 0.985f;
+    cutSm.setTargetValue (juce::jmin (filterHz (filter), (float) (0.45 * sr)));
+    const bool lpfOn = ! filterOff (filter);
 
-    const float lfoRate = (ps && filter > 0.02f) ? 0.1f * std::pow (5000.0f, (filter - 0.02f) / 0.98f) : 0.0f;
+    const float lfoRate = ps ? psRateHz (filter) : 0.0f;
     const bool modOn = lfoRate > 0.0f;
-    psBaseSm.setTargetValue (std::round ((coarse - 0.5f) * 48.0f) + (modOn ? 0.0f : (fine - 0.5f) * 2.0f));
+    const float toeSemis = psSemis (coarse, fine, modOn);
+    psBaseSm.setTargetValue (toeSemis);
     depthSm.setTargetValue (modOn ? fine * 1.5f : 0.0f);
 
-    const float phRate = 0.05f * std::pow (200.0f, filter);            // 0.05 .. 10 Hz
-    const float phCenter = 200.0f * std::pow (20.0f, coarse);          // 200 Hz .. 4 kHz
+    const float phRate = phaserRateHz (filter);                        // 0.05 .. 10 Hz
+    const float phCenter = phaserCenterHz (coarse);                    // 200 Hz .. 4 kHz
     const float phDepth = fine;                                         // 0 .. +/-2 octaves
 
     float w2 = 0.0f, w3 = 0.0f;
     if (wave < 0.5f) w2 = (0.5f - wave) * 2.0f; else w3 = (wave - 0.5f) * 2.0f;
     const float hNorm = 1.0f / (1.0f + 0.5f * (w2 + w3));
 
+    // meme niveau quelle que soit la forme d'onde (reference : sinus), d'apres la valeur efficace mesuree de chaque melange
+    const float wi = juce::jlimit (0.0f, 1.0f, wave) * (float) (numWaveRms - 1);
+    const int w0 = juce::jmin ((int) wi, numWaveRms - 2);
+    const float rmsW = waveRms[w0] + (waveRms[w0 + 1] - waveRms[w0]) * (wi - (float) w0);
+    const float rmGain = 0.7071f / juce::jmax (0.2f, rmsW);
+
     float* ch[2] = { buf.getWritePointer (0), nCh > 1 ? buf.getWritePointer (1) : nullptr };
     const float twoPi = juce::MathConstants<float>::twoPi;
     const float fs = (float) sr;
+    const float logMin = std::log (0.1f), logSpan = std::log (23900.0f);
+    static const float kQ[3] = { 1.9319f, 1.4142f, 0.5176f };          // 1/Q des trois cellules (Butterworth 6e ordre)
 
     for (int s = 0; s < n; ++s)
     {
-        const float f = freqSm.getNextValue();
+        // pedale d'expression : rampe puis lissage a 2 poles
+        if (exprRemain > 0) { if (--exprRemain == 0) exprCur = exprTarget; else exprCur += exprStep; }
+        exprS1 += exprK * (exprCur - exprS1);
+        exprS2 += exprK * (exprS1 - exprS2);
+        const float e = inv ? 1.0f - exprS2 : exprS2;
+
+        const float logF = freqSm.getNextValue();
+        const float f = std::exp (exprRing ? logMin + coarse * e * logSpan : logF);
         const float b = blendSm.getNextValue();
-        const float g = 1.0f - std::exp (-twoPi * cutSm.getNextValue() / fs);
+        const float fc = cutSm.getNextValue();
+        const float gT = std::tan (juce::MathConstants<float>::pi * fc / fs);
+        float a1[3];
+        for (int k = 0; k < 3; ++k) a1[k] = 1.0f / (1.0f + gT * (gT + kQ[k]));
         const float act = activeSm.getNextValue();
-        const float baseS = psBaseSm.getNextValue();
+        const float baseSm = psBaseSm.getNextValue();
+        const float baseS = exprPs ? toeSemis * e : baseSm;
         const float dep = depthSm.getNextValue();
 
-        float mono = 0.0f;
-        for (int c = 0; c < nCh; ++c) mono += ch[c][s];
-        tuneBuf[(size_t) (tuneWrite & (tuneSize - 1))] = mono / (float) nCh;
+        const float xin[2] = { ch[0][s], nCh > 1 ? ch[1][s] : 0.0f };
+        const float monoIn = nCh > 1 ? 0.5f * (xin[0] + xin[1]) : xin[0];
+        tuneBuf[(size_t) (tuneWrite & (tuneSize - 1))] = monoIn;
         ++tuneWrite;
 
         const float dt = f / fs;
         carrierPhase += dt; carrierPhase -= std::floor (carrierPhase);
         lfoPhase += lfoRate / fs; lfoPhase -= std::floor (lfoPhase);
 
-        const float rmCar = rm ? morphWave (carrierPhase, dt, wave) : 0.0f;
+        const float rmCar = rm ? morphWave (carrierPhase, dt, wave) * rmGain : 0.0f;
         float cH = 0.0f, sH = 0.0f;
         if (ssb)
         {
@@ -453,8 +549,8 @@ void RingProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffe
         {
             phLfoPhase += phRate / fs; phLfoPhase -= std::floor (phLfoPhase);
             const float l = morphWave (phLfoPhase, phRate / fs, wave);
-            const float fc = juce::jlimit (40.0f, 0.45f * fs, phCenter * std::pow (2.0f, 2.0f * phDepth * l));
-            const float tn = std::tan (juce::MathConstants<float>::pi * fc / fs);
+            const float fcp = juce::jlimit (40.0f, 0.45f * fs, phCenter * std::pow (2.0f, 2.0f * phDepth * l));
+            const float tn = std::tan (juce::MathConstants<float>::pi * fcp / fs);
             aPh = (tn - 1.0f) / (tn + 1.0f);
         }
 
@@ -476,8 +572,8 @@ void RingProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffe
                     psPh[k] -= std::floor (psPh[k]);
                     psW[k] = psTargetW;
                     float o = psPh[1 - k] + 0.5f; o -= std::floor (o);
-                    float e = psPh[k] - o; e -= std::floor (e + 0.5f);
-                    if (std::abs (e) < 0.15f) psPh[k] = o;
+                    float er = psPh[k] - o; er -= std::floor (er + 0.5f);
+                    if (std::abs (er) < 0.15f) psPh[k] = o;
                 }
                 d[k]  = 2.0f + psPh[k] * psW[k];
                 gg[k] = 0.5f - 0.5f * std::cos (twoPi * psPh[k]);
@@ -486,28 +582,30 @@ void RingProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffe
             d1 = d[0]; d2 = d[1]; g1 = gg[0] * norm; g2 = gg[1] * norm;
         }
 
-        for (int c = 0; c < nCh; ++c)
+        const int nProc = split ? 1 : nCh;
+        float wetOut[2] = { 0.0f, 0.0f }, altOut = 0.0f;
+        for (int c = 0; c < nProc; ++c)
         {
             auto& st = chans[c];
-            const float x = ch[c][s];
+            const float x = split ? monoIn : xin[c];
 
-            float ringSum = 0.0f; int nRing = 0;
+            float ringSum = 0.0f, alt = 0.0f; int nRing = 0;
             if (rm) { ringSum += x * rmCar; ++nRing; }
             if (ssb)
             {
                 float a = x, q = x;
                 for (int k = 0; k < 4; ++k) { a = st.p1[k].process (a); q = st.p2[k].process (q); }
                 const float i = st.z1; st.z1 = a;
-                if (ub) { ringSum += i * cH - q * sH; ++nRing; }
-                if (lb) { ringSum += i * cH + q * sH; ++nRing; }
+                const float up = i * cH + q * sH, lo = i * cH - q * sH;   // 3.3.0 : UB / LB remis dans le bon sens
+                if (ub) { ringSum += up; ++nRing; }
+                if (lb) { ringSum += lo; ++nRing; }
+                if (ssbSplit) alt = ub ? lo : up;                 // l'autre bande, pour la sortie droite
             }
             float ring = nRing > 0 ? ringSum / (float) nRing : 0.0f;
             if (ringAny && lpfOn)
             {
-                st.l1 += g * (ring - st.l1);
-                st.l2 += g * (st.l1 - st.l2);
-                st.l3 += g * (st.l2 - st.l3);
-                ring = st.l3;
+                for (int k = 0; k < 3; ++k) ring = st.f[k].lp (ring, gT, a1[k]);
+                if (ssbSplit) for (int k = 0; k < 3; ++k) alt = st.fa[k].lp (alt, gT, a1[k]);
             }
 
             float psOut = 0.0f;
@@ -539,12 +637,30 @@ void RingProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffe
             }
 
             const int count = (ringAny ? 1 : 0) + (ps ? 1 : 0) + (ph ? 1 : 0);
-            const float wet = count == 0 ? x : (ring + psOut + phOut) / std::sqrt ((float) count);
-            const float processed = x * (1.0f - b) + wet * b;
-            ch[c][s] = x + (processed - x) * act;
+            wetOut[c] = count == 0 ? x : (ring + psOut + phOut) / std::sqrt ((float) count);
+            if (c == 0) altOut = alt;
+        }
+        if (split) psBuf[1][(size_t) psPos] = xin[1];
+
+        if (! split)
+        {
+            for (int c = 0; c < nCh; ++c)
+            {
+                const float processed = xin[c] * (1.0f - b) + wetOut[c] * b;
+                ch[c][s] = xin[c] + (processed - xin[c]) * act;
+            }
+        }
+        else
+        {
+            const float pL = xin[0] * (1.0f - b) + wetOut[0] * b;
+            const float pR = ssbSplit ? xin[1] * (1.0f - b) + altOut * b : xin[1];
+            ch[0][s] = xin[0] + (pL - xin[0]) * act;
+            ch[1][s] = xin[1] + (pR - xin[1]) * act;
         }
         psPos = (psPos + 1) & psMask;
     }
+    exprShown.store (inv ? 1.0f - exprS2 : exprS2, std::memory_order_relaxed);
+    sampleClock += n;
 
     // pitch tracking: locks the pitch-shifter window to the played note (clean sub / octave up),
     // and feeds the continuous tuning of the ring-modulator carrier
@@ -626,13 +742,13 @@ void RingProcessor::setExtra (int e)
 // presets du dossier : reglages de la pedale (ni bypass, ni footswitch, ni numero de preset) et accordage
 void RingProcessor::writePreset (juce::XmlElement& x) const
 {
-    NineHandsPresets::writeParameters (*this, x, { "active", "presetfsw", "preset" });
+    NineHandsPresets::writeParameters (*this, x, { "active", "presetfsw", "preset", "expr" });
     x.setAttribute ("tunedHz", (double) (tunedActive.load() ? tunedHz.load() : 0.0f));
 }
 
 void RingProcessor::readPreset (const juce::XmlElement& x)
 {
-    NineHandsPresets::readParameters (*this, x, { "active", "presetfsw", "preset" });
+    NineHandsPresets::readParameters (*this, x, { "active", "presetfsw", "preset", "expr" });
     tunedCoarse = pCoarse->load(); tunedFine = pFine->load();
     tunedHz = (float) x.getDoubleAttribute ("tunedHz", 0.0);
     tunedActive = tunedHz.load() > 0.0f;
@@ -709,9 +825,14 @@ void RingProcessor::cycleModes()
 
 juce::File RingProcessor::getPresetFile()
 {
-    auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("WigaRingThink");
+    // dossier de la marque (Nine Hands DSP/Ring Think) ; les presets de l'ancien dossier sont repris une fois
+    const auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+    auto dir = base.getChildFile ("Nine Hands DSP").getChildFile ("Ring Think");
     dir.createDirectory();
-    return dir.getChildFile ("user_presets.xml");
+    auto f = dir.getChildFile ("user_presets.xml");
+    const auto old = base.getChildFile ("WigaRingThink").getChildFile ("user_presets.xml");
+    if (! f.existsAsFile() && old.existsAsFile()) old.copyFileTo (f);
+    return f;
 }
 
 void RingProcessor::loadUserPresetsFromDisk()
@@ -778,6 +899,9 @@ void RingProcessor::timerCallback()
         if (pendingSet[i].exchange (false, std::memory_order_acquire))
             if (auto* prm = apvts.getParameter (learnDef (i).id))
                 prm->setValueNotifyingHost (prm->convertTo0to1 (pendingValue[i].load (std::memory_order_relaxed)));
+    if (pendingExprSet.exchange (false))
+        if (auto* prm = apvts.getParameter ("expr"))
+            prm->setValueNotifyingHost (pendingExprValue.load());
     if (pendingToggle.exchange (false))
         setParamValue ("active", pActive->load() > 0.5f ? 0.0f : 1.0f);
     if (pendingNext.exchange (false))
@@ -809,6 +933,11 @@ void RingProcessor::getStateInformation (juce::MemoryBlock& dest)
     apvts.state.setProperty ("extraEdited", extra >= 0 && isPresetDirty(), nullptr);
     presets.store (apvts.state);
     apvts.state.setProperty ("bypassLatching", bypassLatching.load(), nullptr);
+    apvts.state.setProperty ("stereoMode", stereoMode.load(), nullptr);
+    apvts.state.setProperty ("exprOn", exprOn.load(), nullptr);
+    apvts.state.setProperty ("exprInvert", exprInvert.load(), nullptr);
+    apvts.state.setProperty ("exprMin", exprMin.load(), nullptr);
+    apvts.state.setProperty ("exprMax", exprMax.load(), nullptr);
     if (auto xml = apvts.copyState().createXml()) copyXmlToBinary (*xml, dest);
 }
 
@@ -835,6 +964,12 @@ void RingProcessor::setStateInformation (const void* data, int size)
             currentSlot = (int) std::lround (pPreset->load());
             programLockStart = juce::Time::getMillisecondCounter();
             bypassLatching = (bool) apvts.state.getProperty ("bypassLatching", false);
+            // projets d'avant 3.3.0 : on garde leur son (deux voies identiques)
+            stereoMode = juce::jlimit (0, 1, (int) apvts.state.getProperty ("stereoMode", 1));
+            exprOn = (bool) apvts.state.getProperty ("exprOn", false);
+            exprInvert = (bool) apvts.state.getProperty ("exprInvert", true);
+            exprMin = juce::jlimit (0, 127, (int) apvts.state.getProperty ("exprMin", 127));
+            exprMax = juce::jlimit (0, 127, (int) apvts.state.getProperty ("exprMax", 0));
             midiPresetDown = false; midiBypassHeld = false; tuning = false;
             setParamValue ("presetfsw", 0.0f);                // never restore a stuck footswitch
             extra = juce::jlimit (-1, extraFolder, (int) apvts.state.getProperty ("extraPreset", -1));

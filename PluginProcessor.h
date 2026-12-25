@@ -89,8 +89,34 @@ public:
     // les 5 potards et les 5 boutons de mode sont aussi l'ordre de la file anti-gel (pendingValue / pendingSet)
     enum LearnType { learnContinuous, learnToggle, learnSelector, learnFootswitch };
     struct LearnDef { const char* id; const char* name; int defaultCC; int type; int positions; };
-    enum { lPresetKnob = 10, lPresetFsw = 11, lBypass = 12 };
-    static constexpr int numLearn = 13;
+    enum { lPresetKnob = 10, lPresetFsw = 11, lBypass = 12, lExpr = 13 };
+    static constexpr int numLearn = 14;
+    static bool isFootswitchLearn (int i) { return i == lPresetFsw || i == lBypass; }
+
+    // sorties : 0 = stereo comme la pedale (effet a gauche / sec a droite, bandes separees en UB / LB), 1 = deux voies identiques
+    std::atomic<int> stereoMode { 0 };
+    // pedale d'expression (MIDI Learn) : active, sens inverse par defaut
+    std::atomic<bool> exprOn { false }, exprInvert { true };
+    float getExprPosition() const { return exprShown.load(); }   // 0..1 apres inversion (affichage)
+    void resetExprTravel() { exprMin = 127; exprMax = 0; }
+
+    // lois des commandes (partagees avec la ligne d'etat)
+    static float carrierHz (float coarse, float fine) { return juce::jlimit (0.05f, 4000.0f, 0.1f * std::pow (23900.0f, coarse) * (1.0f + (fine - 0.5f) * 0.66f)); }
+    static float filterHz (float f)  { return 20.0f * std::pow (1000.0f, f); }
+    static bool  filterOff (float f) { return f >= 0.985f; }
+    static float psRateHz (float f)  { return f > 0.02f ? 0.1f * std::pow (5000.0f, (f - 0.02f) / 0.98f) : 0.0f; }
+    static float psSemis (float coarse, float fine, bool modOn) { return std::round ((coarse - 0.5f) * 48.0f) + (modOn ? 0.0f : (fine - 0.5f) * 2.0f); }
+    static float phaserRateHz (float f) { return 0.05f * std::pow (200.0f, f); }
+    static float phaserCenterHz (float c) { return 200.0f * std::pow (20.0f, c); }
+    static bool  fineExprZone (float fine) { return fine <= 0.02f; }
+    static juce::String waveName (float w)
+    {
+        if (w < 0.125f) return "Square";
+        if (w < 0.375f) return "Sine";
+        if (w < 0.5f)   return "Ramp Down";
+        if (w < 0.75f)  return "Ramp Up";
+        return "Triangle";
+    }
     static const LearnDef& learnDef (int i);
     std::atomic<int> ccMap[numLearn];            // numero de CC de chaque commande, -1 = non assigne
     std::atomic<int> learnTarget { -1 };         // commande en attente d'un CC (-1 = pas de learn)
@@ -108,10 +134,25 @@ private:
         float a2 = 0, x1 = 0, x2 = 0, y1 = 0, y2 = 0;
         float process (float x) { float y = a2 * (x + y2) - x2; x2 = x1; x1 = x; y2 = y1; y1 = y; return y; }
     };
+    // passe-bas 2 poles (TPT) : trois en serie = 36 dB/octave (Butterworth 6e ordre)
+    struct SVF {
+        float ic1 = 0, ic2 = 0;
+        float lp (float x, float g, float a1)
+        {
+            const float a2 = g * a1, a3 = g * a2;
+            const float v3 = x - ic2;
+            const float v1 = a1 * ic1 + a2 * v3;
+            const float v2 = ic2 + a2 * ic1 + a3 * v3;
+            ic1 = 2.0f * v1 - ic1; ic2 = 2.0f * v2 - ic2;
+            return v2;
+        }
+    };
     struct Chan {
         AP p1[4], p2[4];
-        float z1 = 0, l1 = 0, l2 = 0, l3 = 0;
+        float z1 = 0;
+        SVF f[3], fa[3];      // filtre de la sortie principale, filtre de la bande opposee (sorties separees)
     };
+    void resetDsp();
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void parameterChanged (const juce::String&, float) override;
@@ -169,6 +210,19 @@ private:
                                                                : queuedPtr[q]->load (std::memory_order_relaxed);
     }
 
+    // pedale d'expression : rampe sur l'intervalle entre deux CC, puis lissage a 2 poles ; course apprise
+    std::atomic<float>* pExpr = nullptr;
+    std::atomic<float> pendingExprValue { 0.0f }, exprShown { 0.0f };
+    std::atomic<bool> pendingExprSet { false }, pendingExprLearned { false };
+    std::atomic<int> exprMin { 127 }, exprMax { 0 };
+    float exprCur = 0.f, exprTarget = 0.f, exprStep = 0.f, exprS1 = 0.f, exprS2 = 0.f, exprK = 0.01f;
+    int exprRemain = 0;
+    juce::int64 sampleClock = 0, lastExprCC = -1, lastExprMidi = -1000000;
+    void exprRampTo (float target, int samples);
+
+    static constexpr int numWaveRms = 65;
+    static float waveRms[numWaveRms];   // valeur efficace de chaque position de WAVE (meme niveau pour toutes les formes)
+    bool idle = true;          // effet coupe (bypass termine) : memoires remises a zero au retour
     std::atomic<bool> pendingNext { false }, pendingToggle { false };
     std::atomic<int> pendingPreset { -1 }, pendingProgram { -1 };
     int currentSlot = 0, currentProgram = 0;

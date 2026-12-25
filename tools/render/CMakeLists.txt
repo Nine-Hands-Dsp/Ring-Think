@@ -15,7 +15,7 @@ set(ASSETS background.png cap_big.png face_on.png label_rm.png label_ub.png labe
 list(TRANSFORM ASSETS PREPEND ${W}/)
 juce_add_binary_data(RingRenderAssets SOURCES ${ASSETS})
 juce_add_console_app(RingThinkRender PRODUCT_NAME "RingThinkRender")
-target_sources(RingThinkRender PRIVATE main.cpp ${W}/PluginProcessor.cpp ${W}/PluginEditor.cpp)
+target_sources(RingThinkRender PRIVATE main.cpp ${W}/PluginProcessor.cpp ${W}/PluginEditor.cpp ${W}/WindowMinSize.cpp)
 target_include_directories(RingThinkRender PRIVATE ${W})
 target_compile_definitions(RingThinkRender PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_ALSA=0 JUCE_JACK=0
   JUCE_USE_XRANDR=0 JUCE_USE_XINERAMA=0 JUCE_USE_XCURSOR=0 JUCE_USE_XSHM=0 JucePlugin_Name="Ring Think" JucePlugin_Build_VST3=0

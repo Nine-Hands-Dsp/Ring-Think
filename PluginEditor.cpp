@@ -82,7 +82,7 @@ static RingEditor* editorOf (juce::Component* c)
 class BigKnob : public juce::Component, private juce::Timer
 {
 public:
-    BigKnob (RingProcessor& p, const Art& a) : proc (p), art (a) {}
+    BigKnob (RingProcessor& p, const Art& a) : proc (p), art (a) { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
 
     bool isHeld() const { return holding; }
     bool isHoldBlinking() const { return holding && ! moved && (juce::Time::getMillisecondCounter() - downTime) > 2000; }
@@ -177,7 +177,7 @@ private:
 class ToggleZone : public juce::Component
 {
 public:
-    ToggleZone (RingProcessor& p, const char* paramId, int learn) : proc (p), id (paramId), learnIdx (learn) {}
+    ToggleZone (RingProcessor& p, const char* paramId, int learn) : proc (p), id (paramId), learnIdx (learn) { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
     void mouseDown (const juce::MouseEvent& e) override
     {
         if (e.mods.isPopupMenu()) { if (auto* ed = editorOf (this)) ed->showContextMenu (learnIdx); return; }
@@ -191,7 +191,7 @@ private:
 class LadderZone : public juce::Component
 {
 public:
-    explicit LadderZone (RingProcessor& p) : proc (p) {}
+    explicit LadderZone (RingProcessor& p) : proc (p) { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
     void mouseDown (const juce::MouseEvent& e) override
     {
         if (e.mods.isPopupMenu()) { if (auto* ed = editorOf (this)) ed->showContextMenu (RingProcessor::lPresetKnob); return; }
@@ -208,7 +208,7 @@ private:
 class Footswitch : public juce::Component
 {
 public:
-    Footswitch (RingProcessor& p, bool presetSwitch) : proc (p), isPreset (presetSwitch) {}
+    Footswitch (RingProcessor& p, bool presetSwitch) : proc (p), isPreset (presetSwitch) { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
     ~Footswitch() override
     {
         if (down && isPreset) setParamGesture (proc.apvts, "presetfsw", 0.0f, false, true);   // jamais de footswitch bloque
@@ -397,7 +397,67 @@ public:
 
 private:
     static constexpr const char* kIds[5] = { "blend", "wave", "filter", "fine", "coarse" };
-    static constexpr const char* kNames[5] = { "Blend", "Wave", "Filter / Rate", "Fine / Depth", "Coarse" };
+    // ligne d'etat : valeur de chaque potard dans son unite reelle, selon le mode
+    float pv (const char* id) const { return proc.apvts.getRawParameterValue (id)->load(); }
+    static juce::String pct (float v) { return juce::String (juce::roundToInt (v * 100.0f)) + " %"; }
+    static juce::String hz (float f)
+    {
+        if (f >= 1000.0f) return juce::String (f / 1000.0f, 2) + " kHz";
+        if (f >= 100.0f)  return juce::String (juce::roundToInt (f)) + " Hz";
+        if (f >= 10.0f)   return juce::String (f, 1) + " Hz";
+        return juce::String (f, 2) + " Hz";
+    }
+    static juce::String semis (float st)
+    {
+        const float r = std::round (st * 100.0f) / 100.0f;
+        juce::String t = std::abs (r - std::round (r)) < 0.005f ? juce::String ((int) std::round (r)) : juce::String (r, 2);
+        return (r > 0.0f ? "+" : "") + t + " st";
+    }
+    juce::String knobText (int i) const
+    {
+        const int modes = proc.getModes();
+        const bool ring = (modes & (kRM | kUB | kLB)) != 0, ps = (modes & kPS) != 0, ph = (modes & kPH) != 0;
+        const float wave = pv ("wave"), filter = pv ("filter"), fine = pv ("fine"), coarse = pv ("coarse");
+        const juce::String sp ("   ");
+        switch (i)
+        {
+            case 0: return "Blend" + sp + pct (pv ("blend"));
+            case 1:
+                if (ring && ! (modes & kRM) && ! ps && ! ph)                       // UB / LB : sinus + harmonique
+                {
+                    if (std::abs (wave - 0.5f) < 0.02f) return "Wave" + sp + "Pure Sine";
+                    return wave < 0.5f ? "Wave" + sp + "2nd Harmonic " + pct ((0.5f - wave) * 2.0f)
+                                       : "Wave" + sp + "3rd Harmonic " + pct ((wave - 0.5f) * 2.0f);
+                }
+                return "Wave" + sp + RingProcessor::waveName (wave);
+            case 2:
+                if (ring) return RingProcessor::filterOff (filter) ? "Filter" + sp + "Off" : "Filter" + sp + hz (RingProcessor::filterHz (filter));
+                if (ps)   return filter <= 0.02f ? "Rate" + sp + "Off" : "Rate" + sp + hz (RingProcessor::psRateHz (filter));
+                if (ph)   return "Rate" + sp + hz (RingProcessor::phaserRateHz (filter));
+                return "Filter / Rate" + sp + pct (filter);
+            case 3:
+            case 4:
+            {
+                const juce::String nm = i == 3 ? "Fine" : "Coarse";
+                if (ring)
+                {
+                    if (i == 3 && proc.exprOn.load() && RingProcessor::fineExprZone (fine)) return "Fine" + sp + "Expression";
+                    if (proc.isTunedActive()) return nm + sp + "Tuned " + hz (proc.getTunedHz());
+                    return nm + sp + hz (RingProcessor::carrierHz (coarse, fine));
+                }
+                if (ps)
+                {
+                    const bool modOn = filter > 0.02f;
+                    if (i == 3 && modOn) return "Depth" + sp + pct (fine);
+                    return nm + sp + semis (RingProcessor::psSemis (coarse, fine, modOn));
+                }
+                if (ph) return i == 4 ? "Center" + sp + hz (RingProcessor::phaserCenterHz (coarse)) : "Depth" + sp + pct (fine);
+                return nm + sp + pct (i == 3 ? fine : coarse);
+            }
+            default: break;
+        }
+        return {};
+    }
 
     void drawBar (juce::Graphics& g)
     {
@@ -491,7 +551,7 @@ private:
             if (std::abs (v - lastKnob[i]) > 1.0e-4f)
             {
                 lastKnob[i] = v;
-                flash (juce::String (kNames[i]) + "   " + juce::String ((int) std::lround (v * 100.0f)) + " %", 2.5);
+                flash (knobText (i), 2.5);
             }
         }
         const int modes = proc.getModes();
@@ -507,6 +567,11 @@ private:
             if (modes & kPH) m.add ("PHASER");
             flash (m.isEmpty() ? juce::String ("Dry (no mode)") : m.joinIntoString (juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 "))), 2.0);
             lastModes = modes;
+        }
+        if (proc.exprOn.load())
+        {
+            const float e = proc.getExprPosition();
+            if (std::abs (e - lastExpr) > 0.004f) { lastExpr = e; flash ("Expression   " + pct (e), 2.5); }
         }
         const bool active = proc.apvts.getRawParameterValue ("active")->load() > 0.5f;
         if (active != lastActive) { flash (active ? "Effect on" : "Bypass", 1.6); lastActive = active; }
@@ -577,6 +642,7 @@ private:
     std::unique_ptr<juce::Drawable> logo;
     std::unique_ptr<nh::Knob> knobs[5];
     float lastKnob[5] {};
+    float lastExpr = -1.0f;
     int lastModes = -1;
     bool lastActive = false, lastTuned = false;
     float lvl[15];
@@ -719,7 +785,7 @@ juce::PopupMenu RingEditor::buildContextMenu (int learnIdx)
     {
         // menu d'une commande (tronc commun) : en-tete, MIDI Learn, Clear MIDI, Cancel MIDI learn
         const juce::String name = RingProcessor::learnDef (learnIdx).name;
-        const int ico = learnIdx < 5 ? icoKnob : (learnIdx >= RingProcessor::lPresetFsw ? icoSwitch : (learnIdx == RingProcessor::lPresetKnob ? icoKnob : icoSwitch));
+        const int ico = learnIdx < 5 || learnIdx == RingProcessor::lPresetKnob || learnIdx == RingProcessor::lExpr ? icoKnob : icoSwitch;
         addHeader (menu, menuLnf.f, ico, menuAccent, name, "MIDI: " + assign (learnIdx));
         menu.addItem (1000 + learnIdx, "MIDI Learn: " + name, true, lt == learnIdx);
         menu.addItem (1100 + learnIdx, "Clear MIDI: " + name, proc.learnAssignText (learnIdx) != "none");
@@ -737,10 +803,28 @@ juce::PopupMenu RingEditor::buildContextMenu (int learnIdx)
     NineHandsMenu::addItem (menu, 120, "Mode Combination", icoKnob);
     menu.addSeparator();
 
+    juce::PopupMenu stereo;
+    const int sm = proc.stereoMode.load();
+    stereo.addItem (1300, "Stereo  (Effect Left / Dry Right, Bands Split)", true, sm == 0);
+    stereo.addItem (1301, "Dual Mono  (Both Sides Processed)", true, sm == 1);
+    NineHandsMenu::addItem (stereo, 1302, "Mono input: both modes give two outputs", icoSettings, false);
+    menu.addSubMenu ("Stereo Output", stereo);
+
+    juce::PopupMenu expr;
+    expr.addItem (1310, "Expression Pedal Active", true, proc.exprOn.load());
+    expr.addItem (1311, "Invert Expression", true, proc.exprInvert.load());
+    expr.addItem (1312, "Reset Pedal Travel", proc.learnAssignText (RingProcessor::lExpr) != "none");
+    expr.addSeparator();
+    NineHandsMenu::addItem (expr, 1000 + RingProcessor::lExpr, "MIDI Learn: Expression Pedal (" + assign (RingProcessor::lExpr) + ")", icoMidi, true, lt == RingProcessor::lExpr);
+    NineHandsMenu::addItem (expr, 1313, "RM / UB / LB: Fine fully left, Coarse sets the range", icoSettings, false);
+    NineHandsMenu::addItem (expr, 1314, "Pitch-Shift: heel = no shift, toe = Coarse + Fine", icoSettings, false);
+    menu.addSubMenu ("Expression Pedal", expr);
+    menu.addSeparator();
+
     juce::PopupMenu midi;
     midi.addSectionHeader ("MIDI Learn");
     for (int i = 0; i < RingProcessor::numLearn; ++i)
-        NineHandsMenu::addItem (midi, 1000 + i, juce::String ("Learn: ") + RingProcessor::learnDef (i).name + " (" + assign (i) + ")", i >= RingProcessor::lPresetFsw ? icoSwitch : icoMidi, true, lt == i);
+        NineHandsMenu::addItem (midi, 1000 + i, juce::String ("Learn: ") + RingProcessor::learnDef (i).name + " (" + assign (i) + ")", RingProcessor::isFootswitchLearn (i) ? icoSwitch : icoMidi, true, lt == i);
     midi.addSeparator();
     midi.addItem (1200, "Cancel MIDI Learn", lt >= 0);
     midi.addItem (1201, "Clear All MIDI Assignments");
@@ -778,6 +862,14 @@ void RingEditor::showContextMenu (int learnIdx)
             else if (r == NineHandsWindow::idMomentary) pr.setBypassLatching (false);
             else if (r >= 130 && r < 140) pr.loadFactorySound (r - 130);
             else if (r == 120) pr.cycleModes();
+            else if (r == 1300 || r == 1301)
+            {
+                pr.stereoMode = r - 1300;
+                ed.flash (r == 1300 ? "Stereo  Effect L / Dry R" : "Dual Mono");
+            }
+            else if (r == 1310) { pr.exprOn = ! pr.exprOn.load(); ed.flash (pr.exprOn.load() ? "Expression Pedal On" : "Expression Pedal Off"); }
+            else if (r == 1311) { pr.exprInvert = ! pr.exprInvert.load(); ed.flash (pr.exprInvert.load() ? "Expression Inverted" : "Expression Normal"); }
+            else if (r == 1312) { pr.resetExprTravel(); ed.flash ("Move The Pedal Heel To Toe"); }
             else if (r >= 1000 && r < 1000 + RingProcessor::numLearn)
                 pr.learnTarget.store (pr.learnTarget.load() == r - 1000 ? -1 : r - 1000);
             else if (r >= 1100 && r < 1100 + RingProcessor::numLearn)
